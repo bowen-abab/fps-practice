@@ -1633,6 +1633,8 @@
     resetAmmo(); clearTargets(); clearMedkits(); clearAmmo();
     // 逃脱模式切换地图显示并重建楼房；其它模式隐藏地图
     escapeGroup.visible = escape;
+    // 一层水泥地板顶面在 y=0，草地稍微下移避免共面深度冲突导致闪烁
+    ground.position.y = escape ? -.08 : 0;
     if (escape) buildEscapeMap();
     rigs.forEach((r, i) => { r.visible = i === 0; });
     el.scope.classList.add('hidden'); el.crosshair.classList.remove('ads');
@@ -1723,6 +1725,7 @@
     el.damageFlash.classList.remove('show');
     clearTargets(); clearMedkits(); clearAmmo();
     escapeGroup.visible = false;
+    ground.position.y = 0;
     el.objective.classList.add('hidden');
     document.body.classList.remove('survival', 'escape');
     if (document.pointerLockElement) document.exitPointerLock();
