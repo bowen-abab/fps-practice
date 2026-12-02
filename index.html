@@ -194,6 +194,16 @@
     }
     #damageFlash.show { opacity: 1; transition: opacity .04s ease; }
 
+    /* 逃脱模式：目标提示条（顶部居中） */
+    #objectiveBar {
+      position: absolute; left: 50%; top: 20px; z-index: 8;
+      transform: translateX(-50%); padding: 9px 18px; border-radius: 10px;
+      background: rgba(8,30,24,.78); border: 1px solid rgba(84,255,176,.45);
+      color: #d2ffe9; font-size: 13px; letter-spacing: .5px;
+      box-shadow: 0 6px 20px rgba(0,0,0,.3); pointer-events: none;
+    }
+    #objectiveBar b { color: #54ffb0; font-size: 15px; }
+
     /* ================= 移动端触屏控件 ================= */
     /* 触屏设备禁用页面缩放/滚动/长按菜单，所有手势交给游戏 */
     body.touch, body.touch #app { touch-action: none; overscroll-behavior: none; }
@@ -208,7 +218,7 @@
       background: rgba(12,24,34,.42); pointer-events: auto; touch-action: none;
       display: none;
     }
-    body.touch.survival #stickBase { display: block; }
+    body.touch.survival #stickBase, body.touch.escape #stickBase { display: block; }
     #stickBase::before, #stickBase::after {
       content: ""; position: absolute; background: rgba(150,225,255,.18);
     }
@@ -225,7 +235,7 @@
       position: absolute; left: 26px; bottom: 166px; width: 130px; text-align: center;
       font-size: 11px; letter-spacing: 1px; color: rgba(210,235,248,.7); display: none;
     }
-    body.touch.survival #stickLabel { display: block; }
+    body.touch.survival #stickLabel, body.touch.escape #stickLabel { display: block; }
 
     /* 右侧动作按钮：统一圆形、半透明、按下高亮 */
     .touch-btn {
@@ -264,6 +274,7 @@
       #scoreValue { font-size: 25px; }
       #weaponName { font-size: 16px; }
       .ammo-line { font-size: 21px; }
+      #objectiveBar { top: 76px; font-size: 11px; padding: 6px 10px; }
     }
   </style>
 </head>
@@ -298,6 +309,7 @@
       <div class="hud-sub" id="difficultyValue">普通 · 8 秒</div>
       <div class="hud-sub" id="accuracyValue">命中率 0%</div>
     </div>
+    <div id="objectiveBar" class="hidden">目标：逃往北侧 <b>EXIT</b> 撤离点 · 距离 <b id="exitDist">--</b> 米</div>
     <div id="help">移动鼠标转视角 · 左键射击 · 右键开镜 · 滚轮切枪 · 打空自动换弹 · ESC 暂停</div>
   </div>
 
@@ -313,6 +325,7 @@
           <select id="modeSelect">
             <option value="range" selected>靶场练习（静止靶）</option>
             <option value="survival">生存模式（敌人来袭）</option>
+            <option value="escape">逃脱模式（杀出重围）</option>
           </select>
         </label>
         <label class="setting">
@@ -353,7 +366,8 @@
         枪械：<b>1</b> 沙漠之鹰（单发·后坐猛） · <b>2</b> MP5（连发·好压） · <b>3</b> M4（连发·越打越难压）；开镜后坐更小。<br />
         伤害：爆头一枪击倒 <b>+20</b>；躯干 2 枪、四肢 4 枪击倒 <b>+10</b>；只造成伤害未击倒不计分。<br />
         <b>靶场练习</b>：靶子静止，在难度对应时间内消失，消失前击倒才得分。<br />
-        <b>生存模式</b>：敌人从远处向你走来，靠近后每次攻击扣 <b>5</b> 血；你有 <b>100</b> 血，归零即结束。<b>WASD</b> 移动躲避，击杀有几率掉落（或定时空投）医疗包，走近自动拾取补 <b>50</b> 血。难度影响敌人移动与攻击速度。
+        <b>生存模式</b>：敌人从远处向你走来，靠近后每次攻击扣 <b>5</b> 血；你有 <b>100</b> 血，归零即结束。<b>WASD</b> 移动躲避，击杀有几率掉落（或定时空投）医疗包，走近自动拾取补 <b>50</b> 血。难度影响敌人移动与攻击速度。<br />
+        <b>逃脱模式</b>：出生在小镇南侧，机器人从四周刷新追击。楼房可经外部楼梯上二楼，<b>楼上与地面随机刷弹药箱</b>和医疗包，走近自动补给。冲出北门 <b>EXIT</b> 绿色光柱即获胜，血量归零失败。
       </div>
     </div>
   </div>
@@ -421,7 +435,8 @@
     spawn: $('spawnSlider'), spawnVal: $('spawnValue'), view: $('viewSlider'), viewVal: $('viewValue'),
     duration: $('durationSelect'), difficulty: $('difficultySelect'), randomDist: $('randomDistance'),
     mode: $('modeSelect'), healthPanel: $('healthPanel'), healthText: $('healthText'),
-    healthFill: $('healthFill'), damageFlash: $('damageFlash'), help: $('help')
+    healthFill: $('healthFill'), damageFlash: $('damageFlash'), help: $('help'),
+    objective: $('objectiveBar'), exitDist: $('exitDist')
   };
   $('startBtn').disabled = false;
   $('loadingText').textContent = '3D 引擎已就绪';
@@ -628,6 +643,158 @@
   scene.add(sun);
 
   /* ============================================================
+     2.5 逃脱模式地图：封闭小镇 + 可上楼的楼房 + 撤离点 + 碰撞
+     ============================================================ */
+  const ESCAPE = {
+    limit: 40, eye: 1.65, playerR: .38, playerH: 1.75, step: .5,
+    moveSpeed: 5.4, spawnZ: 26,
+    exitX: 0, exitZ: -35, exitRadius: 4.0,
+    wallH: 4.2, wallT: .5, buildingH: 3.4,
+    floorTop: 3.2, floorT: .2, doorW: 2.8,
+    stairSteps: 8, stairRise: .4, stairRun: .55, stairW: 3.2,
+    enemyCap: 8, ammoCap: 8, ammoLife: 42, ammoGive: 60, ammoRange: 2.0
+  };
+
+  const escapeGroup = new THREE.Group();
+  escapeGroup.visible = false;
+  scene.add(escapeGroup);
+  const colliders = [];   // 墙 / 掩体：{minX,maxX,minZ,maxZ,minY,maxY}
+  const platforms = [];   // 可站立顶面：{minX,maxX,minZ,maxZ,top}
+
+  const matWall = new THREE.MeshStandardMaterial({ color: 0x929fa9, roughness: .92 });
+  const matWallDark = new THREE.MeshStandardMaterial({ color: 0x5d6d79, roughness: .9 });
+  const matFloor = new THREE.MeshStandardMaterial({ color: 0x77858f, roughness: .88 });
+  const matCrate = new THREE.MeshStandardMaterial({ color: 0x9c7c4e, roughness: .92 });
+  const matExit = new THREE.MeshBasicMaterial({ color: 0x54ffb0, transparent: true, opacity: .34, side: THREE.DoubleSide, depthWrite: false });
+  const matExitRing = new THREE.MeshBasicMaterial({ color: 0x54ffb0, transparent: true, opacity: .78, side: THREE.DoubleSide });
+
+  function solidBox(w, h, d, x, y, z, mat) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z); escapeGroup.add(m); return m;
+  }
+  function addWall(x, z, w, d, y0, h, mat = matWall) {
+    solidBox(w, h, d, x, y0 + h / 2, z, mat);
+    colliders.push({
+      minX: x - w / 2, maxX: x + w / 2,
+      minZ: z - d / 2, maxZ: z + d / 2,
+      minY: y0, maxY: y0 + h
+    });
+  }
+  function addBuilding(cx, cz, w, d) {
+    const T = ESCAPE.wallT, H = ESCAPE.buildingH, door = ESCAPE.doorW;
+    const hw = w / 2, hd = d / 2;
+    // 四面墙，每面中间留全高门洞（两段墙体），方便从楼梯直接进入二楼
+    const alongX = (z, y0, h) => {
+      const seg = (w - door) / 2;
+      addWall(cx - (door + seg) / 2, z, seg, T, y0, h);
+      addWall(cx + (door + seg) / 2, z, seg, T, y0, h);
+    };
+    const alongZ = (x, y0, h) => {
+      const seg = (d - door) / 2;
+      addWall(x, cz - (door + seg) / 2, T, seg, y0, h);
+      addWall(x, cz + (door + seg) / 2, T, seg, y0, h);
+    };
+    alongX(cz - hd, 0, H); alongX(cz + hd, 0, H);
+    alongZ(cx - hw, 0, H); alongZ(cx + hw, 0, H);
+
+    // 二楼地板：顶面 = floorTop
+    const top = ESCAPE.floorTop, t = ESCAPE.floorT;
+    solidBox(w, t, d, cx, top - t / 2, cz, matFloor);
+    platforms.push({ minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd, top });
+
+    // 南侧外部楼梯：台阶既是实体外观，也是可站立平台（逐级 0.4m 上升）
+    const zSouth = cz + hd;
+    for (let i = 0; i < ESCAPE.stairSteps; i++) {
+      const stepTop = (i + 1) * ESCAPE.stairRise;
+      const zc = zSouth + .3 + (ESCAPE.stairSteps - 1 - i) * ESCAPE.stairRun;
+      const depth = ESCAPE.stairRun + .08;
+      solidBox(ESCAPE.stairW, stepTop, depth, cx, stepTop / 2, zc, matWallDark);
+      platforms.push({
+        minX: cx - ESCAPE.stairW / 2, maxX: cx + ESCAPE.stairW / 2,
+        minZ: zc - depth / 2, maxZ: zc + depth / 2, top: stepTop
+      });
+    }
+
+    // 二楼三面矮女儿墙防坠落，南面敞开连接楼梯
+    const RH = .85;
+    alongX(cz - hd, top, RH);
+    alongZ(cx - hw, top, RH);
+    alongZ(cx + hw, top, RH);
+  }
+  function buildEscapeMap() {
+    clearEscapeMap();
+    const L = ESCAPE.limit, T = ESCAPE.wallT, H = ESCAPE.wallH, D = L * 2;
+    addWall(0, L, D, T, 0, H);     // 南墙（出生侧）
+    addWall(-L, 0, T, D, 0, H);    // 西墙
+    addWall(L, 0, T, D, 0, H);     // 东墙
+    const gap = 7, seg = (D - gap) / 2; // 北墙留撤离缺口
+    addWall(-(gap + seg) / 2, -L, seg, T, 0, H);
+    addWall((gap + seg) / 2, -L, seg, T, 0, H);
+
+    // 四栋可上楼的楼房，中间留出南北主通道
+    addBuilding(-15, 10, 12, 12);
+    addBuilding(15, 10, 12, 12);
+    addBuilding(-15, -10, 12, 12);
+    addBuilding(15, -10, 12, 12);
+
+    // 广场掩体
+    [[-6, 4], [6, 4], [-6, -8], [6, -8], [0, 16], [0, -20]].forEach(([x, z]) => {
+      addWall(x, z, 1.8, 1.8, 0, 1.35, matCrate);
+    });
+
+    // 撤离点：地面光圈 + 绿色光柱 + EXIT 标牌
+    const ring = new THREE.Mesh(new THREE.RingGeometry(3.1, 4.0, 48), matExitRing);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(ESCAPE.exitX, .025, ESCAPE.exitZ);
+    escapeGroup.add(ring);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.1, 10, 32, 1, true), matExit);
+    beam.position.set(ESCAPE.exitX, 5, ESCAPE.exitZ);
+    escapeGroup.add(beam);
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 96;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#54ffb0'; ctx.font = 'bold 62px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('EXIT', 128, 48);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+    sign.position.set(ESCAPE.exitX, 7.2, ESCAPE.exitZ);
+    sign.scale.set(5, 1.9, 1);
+    escapeGroup.add(sign);
+  }
+  function clearEscapeMap() {
+    for (const c of escapeGroup.children.slice()) {
+      escapeGroup.remove(c);
+      if (c.geometry) c.geometry.dispose();
+      if (c.isSprite) {
+        if (c.material.map) c.material.map.dispose();
+        c.material.dispose();
+      }
+    }
+    colliders.length = 0;
+    platforms.length = 0;
+  }
+  // 水平碰撞：玩家身体 [footY, footY+playerH] 与墙体高度区间重叠时才阻挡
+  function blockedAt(x, z, footY) {
+    const R = ESCAPE.playerR, H = ESCAPE.playerH;
+    for (const c of colliders) {
+      if (footY + H <= c.minY || footY >= c.maxY) continue;
+      if (x > c.minX - R && x < c.maxX + R && z > c.minZ - R && z < c.maxZ + R) return true;
+    }
+    return false;
+  }
+  // 支撑高度：取脚下可站立的最高平台（台阶高差 0.4 < step 0.5，可逐级上下）
+  function supportAt(x, z, footY) {
+    let best = 0;
+    for (const p of platforms) {
+      if (x >= p.minX && x <= p.maxX && z >= p.minZ && z <= p.maxZ &&
+          p.top <= footY + ESCAPE.step && p.top > best) best = p.top;
+    }
+    return best;
+  }
+
+  /* ============================================================
      3. 枪械模型构造器（挂在相机下，含手臂 + 枪口闪光）
      ============================================================ */
   const gunMat = new THREE.MeshStandardMaterial({ color: 0x30393f, metalness: .65, roughness: .35, fog: false });
@@ -770,10 +937,12 @@
     randomDistance: true, lifetime: 8, viewSensitivity: 1,
     weaponIndex: 0, leftDown: false, rightDown: false, ads: false, adsBlend: 0,
     nextShotAt: 0, reloading: false, reloadEnd: 0, lastTime: performance.now(),
-    hp: SURVIVAL.maxHp, died: false, nextMedkitDrop: 0
+    hp: SURVIVAL.maxHp, died: false, nextMedkitDrop: 0,
+    nextAmmoDrop: 0, escaped: false
   };
   const targets = [];
-  const medkits = [];                       // 生存模式掉落的医疗包
+  const medkits = [];                       // 生存 / 逃脱模式掉落的医疗包
+  const ammoBoxes = [];                     // 逃脱模式：地上与二楼的弹药箱
   const keys = { w: false, a: false, s: false, d: false }; // 键盘 WASD 移动（PC 生存模式）
   const moveStick = { x: 0, y: 0 };                       // 触屏摇杆：x 向右为正，y 向前为正
   let visualKick = 0, crossShake = 0, shotStreak = 0, lastShotTime = -10;
@@ -908,6 +1077,7 @@
   function clearTargets() { while (targets.length) removeTarget(targets.length - 1); }
   function spawnTarget() {
     const survival = game.gameMode === 'survival';
+    const escape = game.gameMode === 'escape';
     let p;
     if (survival) {
       // 生存模式：绕玩家 360° 随机方向、较远距离生成，敌人从远处走来
@@ -917,6 +1087,19 @@
         THREE.MathUtils.clamp(camera.position.x + Math.sin(angle) * dist, -88, 88), 0,
         THREE.MathUtils.clamp(camera.position.z + Math.cos(angle) * dist, -88, 88)
       );
+    } else if (escape) {
+      // 逃脱模式：从东 / 西 / 北三面围墙边缘刷新（北面避开撤离口正前方）
+      const L = ESCAPE.limit - 3;
+      const edge = Math.floor(Math.random() * 3);
+      if (edge === 0) {
+        let x = (Math.random() - .5) * L * 2;
+        if (Math.abs(x) < 7) x += x < 0 ? -8 : 8;
+        p = new THREE.Vector3(x, 0, -L);
+      } else if (edge === 1) {
+        p = new THREE.Vector3(-L, 0, (Math.random() - .5) * L * 2);
+      } else {
+        p = new THREE.Vector3(L, 0, (Math.random() - .5) * L * 2);
+      }
     } else {
       const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       forward.applyAxisAngle(new THREE.Vector3(0,1,0), (Math.random() - .5) * .9);
@@ -932,13 +1115,14 @@
     scene.add(g);
     const t = {
       group: g, born: game.elapsed,
-      life: survival ? 1e9 : game.lifetime, // 生存模式敌人不会自己消失
-      speed: cfg.speed, attackInterval: cfg.attackInterval,
+      life: (survival || escape) ? 1e9 : game.lifetime, // 战斗模式敌人不会自己消失
+      speed: escape ? cfg.speed * 1.12 : cfg.speed,     // 逃脱模式地图更小，敌人略快
+      attackInterval: cfg.attackInterval,
       attackCd: 2.0 + Math.random() * 1.0, walkPhase: Math.random() * 6.28
     };
     targets.push(t); updateBars(t);
-    if (survival) g.userData.lifeBar.visible = false; // 生存模式无需存活倒计时条
-    const cap = survival ? SURVIVAL.enemyCap : 10;
+    if (survival || escape) g.userData.lifeBar.visible = false; // 战斗模式无需存活倒计时条
+    const cap = survival ? SURVIVAL.enemyCap : escape ? ESCAPE.enemyCap : 10;
     while (targets.length > cap) removeTarget(0);
   }
 
@@ -966,27 +1150,29 @@
   }
   function removeMedkit(i) { scene.remove(medkits[i].group); medkits.splice(i, 1); }
   function clearMedkits() { while (medkits.length) removeMedkit(medkits.length - 1); }
-  function dropMedkit(pos) {
+  function dropMedkit(pos, baseY = 0) {
     if (medkits.length >= SURVIVAL.medkitCap) return;
     const g = makeMedkit();
+    const L = game.gameMode === 'escape' ? ESCAPE.limit - 2 : 86;
     g.position.set(
-      THREE.MathUtils.clamp(pos.x, -86, 86), 0,
-      THREE.MathUtils.clamp(pos.z, -86, 86)
+      THREE.MathUtils.clamp(pos.x, -L, L), baseY + .02,
+      THREE.MathUtils.clamp(pos.z, -L, L)
     );
     scene.add(g);
-    medkits.push({ group: g, born: game.elapsed, life: SURVIVAL.medkitLife, phase: Math.random() * 6.28 });
+    medkits.push({ group: g, born: game.elapsed, life: SURVIVAL.medkitLife, phase: Math.random() * 6.28, baseY });
   }
   function updateMedkits(dt) {
     for (let i = medkits.length - 1; i >= 0; i--) {
       const m = medkits[i];
       m.phase += dt * 2.4;
-      m.group.position.y = .02 + Math.sin(m.phase) * .06; // 上下浮动
+      m.group.position.y = m.baseY + .02 + Math.sin(m.phase) * .06; // 上下浮动
       m.group.rotation.y += dt * 1.2;                     // 缓慢旋转
       if (game.elapsed - m.born >= m.life) { removeMedkit(i); continue; }
       if (game.hp >= SURVIVAL.maxHp) continue;            // 满血不拾取，留着以后用
       const dx = camera.position.x - m.group.position.x;
       const dz = camera.position.z - m.group.position.z;
-      if (dx * dx + dz * dz < SURVIVAL.pickupRange * SURVIVAL.pickupRange) {
+      const dy = (camera.position.y - ESCAPE.eye) - m.baseY;
+      if (dx * dx + dz * dz < SURVIVAL.pickupRange * SURVIVAL.pickupRange && Math.abs(dy) < 2.2) {
         const before = game.hp;
         game.hp = Math.min(SURVIVAL.maxHp, game.hp + SURVIVAL.medkitHeal);
         playPickup(); toast('医疗包 +' + (game.hp - before) + ' 血');
@@ -995,22 +1181,107 @@
     }
   }
 
-  /* ---------- 生存模式：WASD 移动 + 敌人行走与攻击 ---------- */
+  /* ---------- 逃脱模式：弹药箱（地面与二楼随机刷新，走近自动补给） ---------- */
+  const ammoGeo = {
+    box: new THREE.BoxGeometry(.56, .30, .40),
+    lid: new THREE.BoxGeometry(.60, .08, .44),
+    bullet: new THREE.CylinderGeometry(.032, .032, .20, 8),
+    ring: new THREE.RingGeometry(.58, .70, 24)
+  };
+  const ammoMat = new THREE.MeshStandardMaterial({ color: 0xd9a531, metalness: .35, roughness: .55, emissive: 0x3a2600 });
+  const ammoLidMat = new THREE.MeshStandardMaterial({ color: 0x7c5a15, metalness: .45, roughness: .50 });
+  const ammoBullMat = new THREE.MeshBasicMaterial({ color: 0xffe9a8 });
+  const ammoRingMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: .6, side: THREE.DoubleSide });
+
+  function makeAmmoBox() {
+    const g = new THREE.Group();
+    const b = new THREE.Mesh(ammoGeo.box, ammoMat); b.position.y = .25; g.add(b);
+    const l = new THREE.Mesh(ammoGeo.lid, ammoLidMat); l.position.y = .44; g.add(l);
+    for (let i = 0; i < 3; i++) {
+      const bl = new THREE.Mesh(ammoGeo.bullet, ammoBullMat);
+      bl.rotation.z = Math.PI / 2;
+      bl.position.set(0, .47, -.10 + i * .10);
+      g.add(bl);
+    }
+    const r = new THREE.Mesh(ammoGeo.ring, ammoRingMat);
+    r.rotation.x = -Math.PI / 2; r.position.y = .015; g.add(r);
+    return g;
+  }
+  function removeAmmo(i) { scene.remove(ammoBoxes[i].group); ammoBoxes.splice(i, 1); }
+  function clearAmmo() { while (ammoBoxes.length) removeAmmo(ammoBoxes.length - 1); }
+  function dropAmmo(x, baseY, z) {
+    if (ammoBoxes.length >= ESCAPE.ammoCap) return;
+    const g = makeAmmoBox();
+    g.position.set(x, baseY + .02, z);
+    scene.add(g);
+    ammoBoxes.push({
+      group: g, born: game.elapsed, life: ESCAPE.ammoLife,
+      phase: Math.random() * 6.28, baseY
+    });
+  }
+  // 补给点：约一半刷在二楼室内，一半刷在地面广场
+  function randomAmmoSpot() {
+    const buildings = [[-15, 10], [15, 10], [-15, -10], [15, -10]];
+    if (Math.random() < .5) {
+      const b = buildings[Math.floor(Math.random() * buildings.length)];
+      return { x: b[0] + (Math.random() - .5) * 8, y: ESCAPE.floorTop, z: b[1] + (Math.random() - .5) * 8 };
+    }
+    return { x: (Math.random() - .5) * 66, y: 0, z: (Math.random() - .5) * 66 };
+  }
+  function updateAmmoBoxes(dt) {
+    const w = weapon(), a = ammo();
+    for (let i = ammoBoxes.length - 1; i >= 0; i--) {
+      const box = ammoBoxes[i];
+      box.phase += dt * 2.2;
+      box.group.position.y = box.baseY + .02 + Math.sin(box.phase) * .05;
+      box.group.rotation.y += dt * 1.1;
+      if (game.elapsed - box.born >= box.life) { removeAmmo(i); continue; }
+      const dx = camera.position.x - box.group.position.x;
+      const dz = camera.position.z - box.group.position.z;
+      const dy = (camera.position.y - ESCAPE.eye) - box.baseY;
+      if (dx * dx + dz * dz < ESCAPE.ammoRange * ESCAPE.ammoRange && Math.abs(dy) < 2.2) {
+        const before = a.mag + a.reserve;
+        a.mag = w.magSize;
+        a.reserve = Math.min(w.reserve * 2, a.reserve + ESCAPE.ammoGive);
+        playPickup();
+        toast('弹药 +' + (a.mag + a.reserve - before));
+        removeAmmo(i); updateHUD();
+      }
+    }
+  }
+
+  /* ---------- 生存 / 逃脱模式：WASD 移动 + 敌人行走与攻击 ---------- */
   function updateMovement(dt) {
-    if (game.gameMode !== 'survival') return;
+    if (game.gameMode !== 'survival' && game.gameMode !== 'escape') return;
     // 键盘与触屏摇杆叠加；摇杆 x 向右、y 向前，与键盘 W/D 同向
     const f = THREE.MathUtils.clamp((keys.w ? 1 : 0) - (keys.s ? 1 : 0) + moveStick.y, -1, 1);
     const s = THREE.MathUtils.clamp((keys.d ? 1 : 0) - (keys.a ? 1 : 0) + moveStick.x, -1, 1);
     if (!f && !s) return;
-    const len = Math.hypot(f, s) || 1, step = SURVIVAL.moveSpeed * dt / len;
+    const escape = game.gameMode === 'escape';
+    const len = Math.hypot(f, s) || 1;
+    const step = (escape ? ESCAPE.moveSpeed : SURVIVAL.moveSpeed) * dt / len;
     // yaw=0 时朝 -Z 前进；右方向由 yaw 旋转得到
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     const rx =  Math.cos(yaw), rz = -Math.sin(yaw);
-    camera.position.x = THREE.MathUtils.clamp(camera.position.x + (fx * f + rx * s) * step, -SURVIVAL.arenaLimit, SURVIVAL.arenaLimit);
-    camera.position.z = THREE.MathUtils.clamp(camera.position.z + (fz * f + rz * s) * step, -SURVIVAL.arenaLimit, SURVIVAL.arenaLimit);
+    const dx = (fx * f + rx * s) * step, dz = (fz * f + rz * s) * step;
+    if (escape) {
+      // AABB 分轴滑动：撞墙时仍可沿墙滑行；脚底高度跟随台阶与二楼地板
+      const footY = camera.position.y - ESCAPE.eye;
+      let nx = camera.position.x, nz = camera.position.z;
+      if (!blockedAt(nx + dx, nz, footY)) nx += dx;
+      if (!blockedAt(nx, nz + dz, footY)) nz += dz;
+      const lim = ESCAPE.limit - 1;
+      camera.position.x = THREE.MathUtils.clamp(nx, -lim, lim);
+      camera.position.z = THREE.MathUtils.clamp(nz, -lim, lim);
+      camera.position.y = supportAt(camera.position.x, camera.position.z, footY) + ESCAPE.eye;
+    } else {
+      const L = SURVIVAL.arenaLimit;
+      camera.position.x = THREE.MathUtils.clamp(camera.position.x + dx, -L, L);
+      camera.position.z = THREE.MathUtils.clamp(camera.position.z + dz, -L, L);
+    }
   }
   function takeDamage(amount) {
-    if (game.mode !== 'running' || game.gameMode !== 'survival') return;
+    if (game.mode !== 'running' || (game.gameMode !== 'survival' && game.gameMode !== 'escape')) return;
     game.hp = Math.max(0, game.hp - amount);
     playDamage();
     el.damageFlash.classList.add('show');
@@ -1035,7 +1306,9 @@
         g.position.y = Math.abs(Math.sin(t.walkPhase)) * .045;
       } else {
         g.position.y *= .85;
-        if (t.attackCd <= 0) {
+        // 高度判定：玩家上到二楼后地面敌人打不到，楼梯/二楼成为有效躲避点
+        const sameLevel = Math.abs((camera.position.y - ESCAPE.eye) - g.position.y) < 2.0;
+        if (sameLevel && t.attackCd <= 0) {
           t.attackCd = t.attackInterval;
           takeDamage(SURVIVAL.damagePerHit); // 每次攻击扣 5 血
         }
@@ -1096,8 +1369,10 @@
     const dropPos = hitGroup.position.clone();
     if (i >= 0) removeTarget(i);
     game.kills++;
-    // 生存模式：击杀敌人有几率在原地掉落医疗包
-    if (game.gameMode === 'survival' && Math.random() < SURVIVAL.medkitChance) dropMedkit(dropPos);
+    // 生存 / 逃脱模式：击杀敌人有几率在原地掉落医疗包
+    if ((game.gameMode === 'survival' || game.gameMode === 'escape') && Math.random() < SURVIVAL.medkitChance) {
+      dropMedkit(dropPos, dropPos.y > 1 ? ESCAPE.floorTop : 0);
+    }
     if (isHead) { game.headshots++; game.score += 20; playHit('head'); showHit('爆头 +20', 'head'); }
     else { game.score += 10; playHit('kill'); showHit('+10', 'kill'); }
   }
@@ -1180,16 +1455,25 @@
   function updateHUD() {
     const w = weapon(), a = ammo();
     const survival = game.gameMode === 'survival';
+    const escape = game.gameMode === 'escape';
+    const combat = survival || escape;
     el.score.textContent = String(game.score);
     el.acc.textContent = '命中率 ' + accuracy();
     el.time.textContent = survival
       ? '存活 ' + fmtTime(game.elapsed)
+      : escape ? '逃脱 ' + fmtTime(game.elapsed)
       : (game.duration > 0 ? '剩余 ' + fmtTime(game.duration - game.elapsed) : '不限时');
     el.diff.textContent = survival
       ? '生存 · 场上敌人 ' + targets.length
+      : escape ? '逃脱 · 击倒 ' + game.kills + ' · 敌人 ' + targets.length
       : (DIFFICULTIES[el.difficulty.value] || DIFFICULTIES.normal).name + ' · ' + game.lifetime + ' 秒';
-    el.healthPanel.style.display = survival ? 'block' : 'none';
-    if (survival) {
+    el.healthPanel.style.display = combat ? 'block' : 'none';
+    el.objective.classList.toggle('hidden', !escape);
+    if (escape) {
+      const dist = Math.hypot(camera.position.x - ESCAPE.exitX, camera.position.z - ESCAPE.exitZ);
+      el.exitDist.textContent = String(Math.round(dist));
+    }
+    if (combat) {
       el.healthText.textContent = Math.ceil(game.hp) + ' / ' + SURVIVAL.maxHp;
       el.healthFill.style.width = (game.hp / SURVIVAL.maxHp * 100).toFixed(1) + '%';
       el.healthFill.classList.toggle('low', game.hp <= 30);
@@ -1218,14 +1502,17 @@
   function startGame() {
     ensureAudio();
     const survival = el.mode.value === 'survival';
+    const escape = el.mode.value === 'escape';
     Object.assign(game, {
       gameMode: el.mode.value, score: 0, hits: 0, shots: 0, kills: 0, headshots: 0, expired: 0,
-      elapsed: 0, duration: Number(el.duration.value),
-      spawnInterval: survival ? Math.max(2.8, Number(el.spawn.value) * 2.4) : Number(el.spawn.value),
+      elapsed: 0, duration: escape ? 0 : Number(el.duration.value),
+      spawnInterval: escape ? Math.max(1.8, Number(el.spawn.value) * 1.5)
+        : survival ? Math.max(2.8, Number(el.spawn.value) * 2.4) : Number(el.spawn.value),
       randomDistance: el.randomDist.checked, viewSensitivity: Number(el.view.value),
       weaponIndex: 0, leftDown: false, rightDown: false, ads: false, adsBlend: 0,
       nextShotAt: 0, reloading: false, reloadEnd: 0, lastTime: performance.now(),
-      hp: SURVIVAL.maxHp, died: false, nextMedkitDrop: 16 + Math.random() * 6
+      hp: SURVIVAL.maxHp, died: false, escaped: false,
+      nextMedkitDrop: 16 + Math.random() * 6, nextAmmoDrop: 0
     });
     game.lifetime = (DIFFICULTIES[el.difficulty.value] || DIFFICULTIES.normal).lifetime;
     game.nextSpawn = game.spawnInterval;
@@ -1236,26 +1523,42 @@
     el.damageFlash.classList.remove('show');
     camera.fov = 75; camera.updateProjectionMatrix();
     applyView();
-    resetAmmo(); clearTargets(); clearMedkits();
+    resetAmmo(); clearTargets(); clearMedkits(); clearAmmo();
+    // 逃脱模式切换地图显示并重建楼房；其它模式隐藏地图
+    escapeGroup.visible = escape;
+    if (escape) buildEscapeMap();
     rigs.forEach((r, i) => { r.visible = i === 0; });
     el.scope.classList.add('hidden'); el.crosshair.classList.remove('ads');
-    camera.position.set(0, 1.65, 8);
+    camera.position.set(0, escape ? ESCAPE.eye : 1.65, escape ? ESCAPE.spawnZ : 8);
     // 触屏：摇杆归零、按模式显示摇杆；手机不申请鼠标锁定
     moveStick.x = moveStick.y = 0;
     $('stickKnob').style.transform = 'translate(-50%,-50%)';
     document.body.classList.toggle('survival', survival);
+    document.body.classList.toggle('escape', escape);
     el.help.textContent = isTouch
-      ? (survival
-          ? '左侧摇杆移动 · 右侧滑动转视角 · 射击/开镜/换弹/切枪按钮 · 走近医疗包回血'
-          : '右侧滑动转视角 · 射击/开镜/换弹/切枪按钮 · 打空自动换弹')
-      : (survival
-          ? '移动鼠标转视角 · WASD 移动 · 左键射击 · 右键开镜 · 滚轮切枪 · 走近医疗包回血 · ESC 暂停'
-          : '移动鼠标转视角 · 左键射击 · 右键开镜 · 滚轮切枪 · 打空自动换弹 · ESC 暂停');
-    $('endScreen').querySelector('.subtitle').textContent = '本次练习总分';
+      ? (escape
+          ? '左侧摇杆移动 · 右侧滑动转视角 · 上楼捡弹药 · 冲向绿色 EXIT 撤离'
+          : survival
+            ? '左侧摇杆移动 · 右侧滑动转视角 · 射击/开镜/换弹/切枪按钮 · 走近医疗包回血'
+            : '右侧滑动转视角 · 射击/开镜/换弹/切枪按钮 · 打空自动换弹')
+      : (escape
+          ? 'WASD 移动 · 鼠标转视角/射击 · 沿楼梯上楼捡弹药 · 冲向北侧绿色 EXIT 撤离'
+          : survival
+            ? '移动鼠标转视角 · WASD 移动 · 左键射击 · 右键开镜 · 滚轮切枪 · 走近医疗包回血 · ESC 暂停'
+            : '移动鼠标转视角 · 左键射击 · 右键开镜 · 滚轮切枪 · 打空自动换弹 · ESC 暂停');
+    $('endScreen').querySelector('.subtitle').textContent = escape ? '逃脱行动' : '本次练习总分';
 
     game.mode = 'running';
     el.start.classList.add('hidden'); el.pause.classList.add('hidden'); el.end.classList.add('hidden');
     el.hud.style.display = 'block'; el.crosshair.style.display = 'block';
+    // 逃脱模式：初始在四栋楼二楼与广场放好弹药箱
+    if (escape) {
+      [[-15, 10], [15, 10], [-15, -10], [15, -10]].forEach(([bx, bz]) => {
+        dropAmmo(bx + (Math.random() - .5) * 6, ESCAPE.floorTop, bz + (Math.random() - .5) * 6);
+      });
+      dropAmmo(-4, 0, 12); dropAmmo(4, 0, -14);
+      game.nextAmmoDrop = game.elapsed + 12;
+    }
     updateHUD(); spawnTarget();
     if (!isTouch) lockPointer();
   }
@@ -1283,8 +1586,14 @@
     el.scope.classList.add('hidden'); el.crosshair.style.display = 'none'; el.hud.style.display = 'none';
     el.damageFlash.classList.remove('show');
     if (document.pointerLockElement) document.exitPointerLock();
+    el.objective.classList.add('hidden');
     $('finalScore').textContent = String(game.score);
-    if (game.gameMode === 'survival') {
+    if (game.gameMode === 'escape') {
+      $('endScreen').querySelector('.subtitle').textContent = game.escaped ? '成功撤离！' : '你被敌人击倒了';
+      $('finalStats').textContent =
+        '用时 ' + fmtTime(game.elapsed) + '，击倒 ' + game.kills + '（爆头 ' + game.headshots + '）' +
+        ' / 射击 ' + game.shots + '，命中率 ' + accuracy();
+    } else if (game.gameMode === 'survival') {
       $('endScreen').querySelector('.subtitle').textContent = game.died ? '你被敌人击倒了' : '本次生存得分';
       $('finalStats').textContent =
         '存活 ' + fmtTime(game.elapsed) + '，击倒 ' + game.kills + '（爆头 ' + game.headshots + '）' +
@@ -1303,7 +1612,10 @@
     keys.w = keys.a = keys.s = keys.d = false; moveStick.x = moveStick.y = 0;
     el.scope.classList.add('hidden'); el.crosshair.classList.remove('ads');
     el.damageFlash.classList.remove('show');
-    clearTargets(); clearMedkits();
+    clearTargets(); clearMedkits(); clearAmmo();
+    escapeGroup.visible = false;
+    el.objective.classList.add('hidden');
+    document.body.classList.remove('survival', 'escape');
     if (document.pointerLockElement) document.exitPointerLock();
     el.start.classList.remove('hidden'); el.pause.classList.add('hidden'); el.end.classList.add('hidden');
     el.hud.style.display = 'none'; el.crosshair.style.display = 'none';
@@ -1473,7 +1785,8 @@
       '枪械：<b>沙漠之鹰</b>（单发·后坐猛） · <b>MP5</b>（连发·好压） · <b>M4</b>（连发·越打越难压）；开镜后坐更小。<br />' +
       '伤害：爆头一枪击倒 <b>+20</b>；躯干 2 枪、四肢 4 枪击倒 <b>+10</b>；只造成伤害未击倒不计分。<br />' +
       '<b>靶场练习</b>：靶子静止，在难度对应时间内消失，消失前击倒才得分。<br />' +
-      '<b>生存模式</b>：敌人从远处走来，靠近后每次攻击扣 <b>5</b> 血；你有 <b>100</b> 血，归零即结束。<b>左侧摇杆</b>移动躲避，击杀有几率掉落（或定时空投）医疗包，靠近自动拾取补 <b>50</b> 血。';
+      '<b>生存模式</b>：敌人从远处走来，靠近后每次攻击扣 <b>5</b> 血；你有 <b>100</b> 血，归零即结束。<b>左侧摇杆</b>移动躲避，击杀有几率掉落（或定时空投）医疗包，靠近自动拾取补 <b>50</b> 血。<br />' +
+      '<b>逃脱模式</b>：<b>左侧摇杆</b>移动，楼房外侧楼梯可上二楼。地上与楼上随机刷弹药箱和医疗包，走近自动补给。冲向北侧绿色 <b>EXIT</b> 光柱即获胜，血量归零失败。';
     document.querySelector('#pauseScreen .subtitle').textContent = '点击「继续练习」返回游戏';
   }
 
@@ -1484,8 +1797,8 @@
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape' && game.mode === 'running') { pauseGame(); return; }
     if (game.mode !== 'running') return;
-    // 生存模式：WASD 移动（靶场模式保持纯鼠标）
-    if (game.gameMode === 'survival') {
+    // 生存 / 逃脱模式：WASD 移动（靶场模式保持纯鼠标）
+    if (game.gameMode === 'survival' || game.gameMode === 'escape') {
       if (e.code === 'KeyW') keys.w = true;
       if (e.code === 'KeyA') keys.a = true;
       if (e.code === 'KeyS') keys.s = true;
@@ -1576,19 +1889,39 @@
       // 连发枪：长按左键按射速持续开火
       if (weapon().mode === 'auto' && game.leftDown && !game.reloading) tryShoot();
 
-      if (game.gameMode === 'survival') {
+      if (game.gameMode === 'survival' || game.gameMode === 'escape') {
+        const escape = game.gameMode === 'escape';
         updateMovement(dt);
         updateEnemies(dt);   // 敌人靠近后攻击，血量归零会在内部结束游戏
         if (game.mode === 'running') {
           updateMedkits(dt);
+          if (escape) {
+            updateAmmoBoxes(dt);
+            // 定时补充弹药箱，保证楼上楼下持续有补给
+            if (game.elapsed >= game.nextAmmoDrop) {
+              const s = randomAmmoSpot();
+              dropAmmo(s.x, s.y, s.z);
+              game.nextAmmoDrop = game.elapsed + 9 + Math.random() * 5;
+            }
+          }
           // 定时空投医疗包：避免完全刷不出补给
           if (game.elapsed >= game.nextMedkitDrop) {
+            const L = escape ? ESCAPE.limit - 6 : 17;
             dropMedkit(new THREE.Vector3(
-              camera.position.x + (Math.random() - .5) * 34, 0,
-              camera.position.z + (Math.random() - .5) * 34
+              camera.position.x + (Math.random() - .5) * L * 2, 0,
+              camera.position.z + (Math.random() - .5) * L * 2
             ));
             game.nextMedkitDrop = game.elapsed + 14 + Math.random() * 6;
           }
+        }
+      }
+
+      // 逃脱模式：进入北侧绿色撤离光柱即获胜
+      if (game.mode === 'running' && game.gameMode === 'escape') {
+        const edx = camera.position.x - ESCAPE.exitX;
+        const edz = camera.position.z - ESCAPE.exitZ;
+        if (edx * edx + edz * edz < ESCAPE.exitRadius * ESCAPE.exitRadius) {
+          game.escaped = true; endGame();
         }
       }
 
