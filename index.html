@@ -309,7 +309,7 @@
       <div class="hud-sub" id="difficultyValue">普通 · 8 秒</div>
       <div class="hud-sub" id="accuracyValue">命中率 0%</div>
     </div>
-    <div id="objectiveBar" class="hidden">目标：逃往北侧 <b>EXIT</b> 撤离点 · 距离 <b id="exitDist">--</b> 米</div>
+    <div id="objectiveBar" class="hidden"><span id="objectiveText">目标：找到 UP 楼梯上楼</span> · <b id="exitDist">--</b></div>
     <div id="help">移动鼠标转视角 · 左键射击 · 右键开镜 · 滚轮切枪 · 打空自动换弹 · ESC 暂停</div>
   </div>
 
@@ -325,7 +325,7 @@
           <select id="modeSelect">
             <option value="range" selected>靶场练习（静止靶）</option>
             <option value="survival">生存模式（敌人来袭）</option>
-            <option value="escape">逃脱模式（杀出重围）</option>
+            <option value="escape">逃脱模式（逐层逃生）</option>
           </select>
         </label>
         <label class="setting">
@@ -436,7 +436,7 @@
     duration: $('durationSelect'), difficulty: $('difficultySelect'), randomDist: $('randomDistance'),
     mode: $('modeSelect'), healthPanel: $('healthPanel'), healthText: $('healthText'),
     healthFill: $('healthFill'), damageFlash: $('damageFlash'), help: $('help'),
-    objective: $('objectiveBar'), exitDist: $('exitDist')
+    objective: $('objectiveBar'), objectiveText: $('objectiveText'), exitDist: $('exitDist')
   };
   $('startBtn').disabled = false;
   $('loadingText').textContent = '3D 引擎已就绪';
@@ -643,27 +643,34 @@
   scene.add(sun);
 
   /* ============================================================
-     2.5 逃脱模式地图：封闭小镇 + 可上楼的楼房 + 撤离点 + 碰撞
+     2.5 逃脱模式地图：一栋多层大楼（每层多房间）+ 逐层楼梯 + 楼顶撤离
      ============================================================ */
   const ESCAPE = {
-    limit: 40, eye: 1.65, playerR: .38, playerH: 1.75, step: .5,
-    moveSpeed: 5.4, spawnZ: 26,
-    exitX: 0, exitZ: -35, exitRadius: 4.0,
-    wallH: 4.2, wallT: .5, buildingH: 3.4,
-    floorTop: 3.2, floorT: .2, doorW: 2.8,
-    stairSteps: 8, stairRise: .4, stairRun: .55, stairW: 3.2,
+    eye: 1.65, playerR: .38, playerH: 1.75, step: .5,
+    moveSpeed: 5.4, spawnZ: 25,
+    // 一栋大楼：半宽/半深 18，共 4 层地上楼层 + 楼顶
+    hw: 18, hd: 18, floors: 4, floorH: 3.6,
+    floorT: .2, wallT: .35, wallH: 3.35, doorW: 2.4,
+    corridorHalf: 2.6, roomsPerSide: 3,
+    // 楼梯：9 级 × 0.4m = 3.6m，正好一层
+    stairSteps: 9, stairRise: .4, stairRun: .55, stairW: 2.6,
+    // 楼顶撤离点
+    exitX: 0, exitZ: 0, exitRadius: 4.0,
     enemyCap: 8, ammoCap: 8, ammoLife: 42, ammoGive: 60, ammoRange: 2.0
   };
+  ESCAPE.roofY = ESCAPE.floors * ESCAPE.floorH; // 14.4m 楼顶
 
   const escapeGroup = new THREE.Group();
   escapeGroup.visible = false;
   scene.add(escapeGroup);
   const colliders = [];   // 墙 / 掩体：{minX,maxX,minZ,maxZ,minY,maxY}
   const platforms = [];   // 可站立顶面：{minX,maxX,minZ,maxZ,top}
+  const stairSpots = [];  // 每层楼梯所在房间：{x, z, level}
+  let lastFloorIndex = 0; // 玩家上次所在楼层（跨层时刷新敌人）
 
   const matWall = new THREE.MeshStandardMaterial({ color: 0x929fa9, roughness: .92 });
   const matWallDark = new THREE.MeshStandardMaterial({ color: 0x5d6d79, roughness: .9 });
-  const matFloor = new THREE.MeshStandardMaterial({ color: 0x77858f, roughness: .88 });
+  const matFloor = new THREE.MeshStandardMaterial({ color: 0x77858f, roughness: .88, emissive: 0x101820 });
   const matCrate = new THREE.MeshStandardMaterial({ color: 0x9c7c4e, roughness: .92 });
   const matExit = new THREE.MeshBasicMaterial({ color: 0x54ffb0, transparent: true, opacity: .34, side: THREE.DoubleSide, depthWrite: false });
   const matExitRing = new THREE.MeshBasicMaterial({ color: 0x54ffb0, transparent: true, opacity: .78, side: THREE.DoubleSide });
@@ -680,88 +687,142 @@
       minY: y0, maxY: y0 + h
     });
   }
-  function addBuilding(cx, cz, w, d) {
-    const T = ESCAPE.wallT, H = ESCAPE.buildingH, door = ESCAPE.doorW;
-    const hw = w / 2, hd = d / 2;
-    // 四面墙，每面中间留全高门洞（两段墙体），方便从楼梯直接进入二楼
-    const alongX = (z, y0, h) => {
-      const seg = (w - door) / 2;
-      addWall(cx - (door + seg) / 2, z, seg, T, y0, h);
-      addWall(cx + (door + seg) / 2, z, seg, T, y0, h);
-    };
-    const alongZ = (x, y0, h) => {
-      const seg = (d - door) / 2;
-      addWall(x, cz - (door + seg) / 2, T, seg, y0, h);
-      addWall(x, cz + (door + seg) / 2, T, seg, y0, h);
-    };
-    alongX(cz - hd, 0, H); alongX(cz + hd, 0, H);
-    alongZ(cx - hw, 0, H); alongZ(cx + hw, 0, H);
-
-    // 二楼地板：顶面 = floorTop
-    const top = ESCAPE.floorTop, t = ESCAPE.floorT;
+  // 房间中心：走廊两侧各 roomsPerSide 间，沿 Z 方向排列
+  function roomCenter(side, k) {
+    const xSpan = ESCAPE.hw - ESCAPE.corridorHalf;
+    const zSpan = (ESCAPE.hd * 2) / ESCAPE.roomsPerSide;
+    return { x: side * (ESCAPE.corridorHalf + xSpan / 2), z: -ESCAPE.hd + (k + .5) * zSpan };
+  }
+  function labelSprite(text, color, w, h, depthTest = true) {
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = color; ctx.font = 'bold 78px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, 128, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest }));
+    s.scale.set(w, h, 1);
+    escapeGroup.add(s);
+    return s;
+  }
+  function addFloorSlab(cx, cz, w, d, top) {
+    const t = ESCAPE.floorT;
     solidBox(w, t, d, cx, top - t / 2, cz, matFloor);
-    platforms.push({ minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd, top });
-
-    // 南侧外部楼梯：台阶既是实体外观，也是可站立平台（逐级 0.4m 上升）
-    const zSouth = cz + hd;
+    platforms.push({ minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2, top });
+  }
+  // 上层地板挖出楼梯井：拆成四块矩形，保留可站立面，中间留给楼梯贯通
+  function addFloorSlabWithHole(top, hole) {
+    const hw = ESCAPE.hw, hd = ESCAPE.hd, t = ESCAPE.floorT;
+    const [hx0, hx1, hz0, hz1] = hole;
+    const slabs = [
+      [-hw, hx0, -hd, hd], [hx1, hw, -hd, hd],
+      [hx0, hx1, -hd, hz0], [hx0, hx1, hz1, hd]
+    ];
+    for (const [x0, x1, z0, z1] of slabs) {
+      if (x1 <= x0 || z1 <= z0) continue;
+      solidBox(x1 - x0, t, z1 - z0, (x0 + x1) / 2, top - t / 2, (z0 + z1) / 2, matFloor);
+      platforms.push({ minX: x0, maxX: x1, minZ: z0, maxZ: z1, top });
+    }
+  }
+  // 室内楼梯：台阶既是实体外观，也是可站立平台（逐级 0.4m 上升）
+  function addStairs(level, room) {
+    const zSpan = (ESCAPE.hd * 2) / ESCAPE.roomsPerSide;
+    const zStart = room.z - zSpan / 2 + 1.2;
+    const base = level * ESCAPE.floorH; // 关键：楼梯绝对高度随楼层递增
     for (let i = 0; i < ESCAPE.stairSteps; i++) {
-      const stepTop = (i + 1) * ESCAPE.stairRise;
-      const zc = zSouth + .3 + (ESCAPE.stairSteps - 1 - i) * ESCAPE.stairRun;
-      const depth = ESCAPE.stairRun + .08;
-      solidBox(ESCAPE.stairW, stepTop, depth, cx, stepTop / 2, zc, matWallDark);
+      const stepTop = base + (i + 1) * ESCAPE.stairRise;
+      const zc = zStart + i * ESCAPE.stairRun;
+      const depth = ESCAPE.stairRun + .06;
+      solidBox(ESCAPE.stairW, stepTop, depth, room.x, stepTop / 2, zc, matWallDark);
       platforms.push({
-        minX: cx - ESCAPE.stairW / 2, maxX: cx + ESCAPE.stairW / 2,
+        minX: room.x - ESCAPE.stairW / 2, maxX: room.x + ESCAPE.stairW / 2,
         minZ: zc - depth / 2, maxZ: zc + depth / 2, top: stepTop
       });
     }
-
-    // 二楼三面矮女儿墙防坠落，南面敞开连接楼梯
-    const RH = .85;
-    alongX(cz - hd, top, RH);
-    alongZ(cx - hw, top, RH);
-    alongZ(cx + hw, top, RH);
+    const sign = labelSprite('UP ↑', '#6ee7ff', 2.4, 1.2);
+    sign.position.set(room.x, base + 2.4, zStart - .5);
+    stairSpots.push({ x: room.x, z: zStart, level });
+  }
+  // 单层墙体：外墙（首层留南门）+ 中央走廊两侧隔墙（每间房留门洞）+ 房间隔断
+  function buildFloorWalls(y0) {
+    const T = ESCAPE.wallT, H = ESCAPE.wallH, hw = ESCAPE.hw, hd = ESCAPE.hd;
+    addWall(0, -hd, hw * 2, T, y0, H);
+    addWall(-hw, 0, T, hd * 2, y0, H);
+    addWall(hw, 0, T, hd * 2, y0, H);
+    if (y0 === 0) {
+      const seg = (hw * 2 - 3.2) / 2;
+      addWall(-(3.2 + seg) / 2, hd, seg, T, y0, H);
+      addWall((3.2 + seg) / 2, hd, seg, T, y0, H);
+    } else {
+      addWall(0, hd, hw * 2, T, y0, H);
+    }
+    const zSpan = (hd * 2) / ESCAPE.roomsPerSide;
+    for (const side of [-1, 1]) {
+      const xw = side * ESCAPE.corridorHalf;
+      for (let k = 0; k < ESCAPE.roomsPerSide; k++) {
+        const z0 = -hd + k * zSpan, z1 = z0 + zSpan;
+        const zc = (z0 + z1) / 2, gap = ESCAPE.doorW / 2;
+        for (const [a, b] of [[z0, zc - gap], [zc + gap, z1]]) {
+          const len = b - a;
+          if (len > .05) addWall(xw, (a + b) / 2, T, len, y0, H);
+        }
+      }
+    }
+    for (let k = 1; k < ESCAPE.roomsPerSide; k++) {
+      const z = -hd + k * zSpan, xSpan = hw - ESCAPE.corridorHalf;
+      for (const side of [-1, 1]) addWall(side * (ESCAPE.corridorHalf + xSpan / 2), z, xSpan, T, y0, H);
+    }
   }
   function buildEscapeMap() {
     clearEscapeMap();
-    const L = ESCAPE.limit, T = ESCAPE.wallT, H = ESCAPE.wallH, D = L * 2;
-    addWall(0, L, D, T, 0, H);     // 南墙（出生侧）
-    addWall(-L, 0, T, D, 0, H);    // 西墙
-    addWall(L, 0, T, D, 0, H);     // 东墙
-    const gap = 7, seg = (D - gap) / 2; // 北墙留撤离缺口
-    addWall(-(gap + seg) / 2, -L, seg, T, 0, H);
-    addWall((gap + seg) / 2, -L, seg, T, 0, H);
-
-    // 四栋可上楼的楼房，中间留出南北主通道
-    addBuilding(-15, 10, 12, 12);
-    addBuilding(15, 10, 12, 12);
-    addBuilding(-15, -10, 12, 12);
-    addBuilding(15, -10, 12, 12);
-
-    // 广场掩体
-    [[-6, 4], [6, 4], [-6, -8], [6, -8], [0, 16], [0, -20]].forEach(([x, z]) => {
-      addWall(x, z, 1.8, 1.8, 0, 1.35, matCrate);
-    });
-
-    // 撤离点：地面光圈 + 绿色光柱 + EXIT 标牌
-    const ring = new THREE.Mesh(new THREE.RingGeometry(3.1, 4.0, 48), matExitRing);
+    const hw = ESCAPE.hw, hd = ESCAPE.hd, H = ESCAPE.floorH;
+    // 一层水泥地面（覆盖大楼范围，与室外草地略作区分）
+    addFloorSlab(0, 0, hw * 2, hd * 2, 0);
+    // 逐层：隔墙 + 房间 + 楼梯（楼梯所在房间逐层不同，需要逐层寻找）
+    const used = [];
+    for (let level = 0; level < ESCAPE.floors; level++) {
+      const y0 = level * H;
+      buildFloorWalls(y0);
+      if (level > 0) {
+        const prev = stairSpots[level - 1]; // 本层地板为下层楼梯留出楼梯井
+        if (prev) addFloorSlabWithHole(y0, [prev.x - 1.5, prev.x + 1.5, prev.z - .5, prev.z + 4.75]);
+        else addFloorSlab(0, 0, hw * 2, hd * 2, y0);
+      }
+      let side, k, tries = 0;
+      do {
+        side = Math.random() < .5 ? -1 : 1;
+        k = Math.floor(Math.random() * ESCAPE.roomsPerSide);
+        tries++;
+      } while (used.includes(side + ':' + k) && tries < 20);
+      used.push(side + ':' + k);
+      addStairs(level, roomCenter(side, k));
+      // 走廊掩体 + 照明
+      addWall(-ESCAPE.corridorHalf + .6, -hd + 8 + level * 1.5, 1.0, 1.0, y0, 1.2, matCrate);
+      addWall(ESCAPE.corridorHalf - .6, hd - 8 - level * 1.5, 1.0, 1.0, y0, 1.2, matCrate);
+      const lamp = new THREE.PointLight(0xffe6c0, 1.1, 26, 2);
+      lamp.position.set(0, y0 + 2.9, 0);
+      escapeGroup.add(lamp);
+    }
+    // 楼顶：地板 + 矮墙 + EXIT 光圈/光柱/标牌
+    addFloorSlab(0, 0, hw * 2, hd * 2, ESCAPE.roofY);
+    const RH = 1.05;
+    addWall(0, -hd, hw * 2, ESCAPE.wallT, ESCAPE.roofY, RH);
+    addWall(0, hd, hw * 2, ESCAPE.wallT, ESCAPE.roofY, RH);
+    addWall(-hw, 0, ESCAPE.wallT, hd * 2, ESCAPE.roofY, RH);
+    addWall(hw, 0, ESCAPE.wallT, hd * 2, ESCAPE.roofY, RH);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(ESCAPE.exitRadius - .7, ESCAPE.exitRadius, 48), matExitRing);
     ring.rotation.x = -Math.PI / 2;
-    ring.position.set(ESCAPE.exitX, .025, ESCAPE.exitZ);
+    ring.position.set(ESCAPE.exitX, ESCAPE.roofY + .03, ESCAPE.exitZ);
     escapeGroup.add(ring);
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.1, 10, 32, 1, true), matExit);
-    beam.position.set(ESCAPE.exitX, 5, ESCAPE.exitZ);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.3, 12, 32, 1, true), matExit);
+    beam.position.set(ESCAPE.exitX, ESCAPE.roofY + 6, ESCAPE.exitZ);
     escapeGroup.add(beam);
-    const c = document.createElement('canvas');
-    c.width = 256; c.height = 96;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#54ffb0'; ctx.font = 'bold 62px sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('EXIT', 128, 48);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-    sign.position.set(ESCAPE.exitX, 7.2, ESCAPE.exitZ);
-    sign.scale.set(5, 1.9, 1);
-    escapeGroup.add(sign);
+    const sign = labelSprite('EXIT', '#54ffb0', 5, 2, false);
+    sign.position.set(ESCAPE.exitX, ESCAPE.roofY + 8.4, ESCAPE.exitZ);
+    const roofLabel = labelSprite((ESCAPE.floors + 1) + 'F 天台', '#ffffff', 3.6, 1.2);
+    roofLabel.position.set(0, ESCAPE.roofY + 1.6, -hd + 3);
   }
   function clearEscapeMap() {
     for (const c of escapeGroup.children.slice()) {
@@ -774,6 +835,46 @@
     }
     colliders.length = 0;
     platforms.length = 0;
+    stairSpots.length = 0;
+    lastFloorIndex = 0;
+  }
+  // 玩家当前楼层：0 = 一层地面，floors = 楼顶（楼梯中途按最近层计）
+  function playerFloorIndex() {
+    if (game.gameMode !== 'escape') return 0;
+    const footY = camera.position.y - ESCAPE.eye;
+    return THREE.MathUtils.clamp(Math.floor((footY + .45) / ESCAPE.floorH), 0, ESCAPE.floors);
+  }
+  // 在指定楼层随机取点：走廊或某个房间内，可要求远离玩家
+  function randomFloorSpot(fi, awayFromPlayer) {
+    const y = fi * ESCAPE.floorH;
+    let p, tries = 0;
+    do {
+      if (Math.random() < .55) {
+        p = { x: (Math.random() - .5) * 2 * (ESCAPE.corridorHalf - .5), z: (Math.random() - .5) * 2 * (ESCAPE.hd - 2) };
+      } else {
+        const side = Math.random() < .5 ? -1 : 1;
+        const k = Math.floor(Math.random() * ESCAPE.roomsPerSide);
+        const rc = roomCenter(side, k);
+        p = { x: rc.x + (Math.random() - .5) * 5, z: rc.z + (Math.random() - .5) * 5 };
+      }
+      tries++;
+    } while (awayFromPlayer > 0 &&
+      Math.hypot(p.x - camera.position.x, p.z - camera.position.z) < awayFromPlayer && tries < 24);
+    p.y = y;
+    return p;
+  }
+  // 跨层：清掉其他楼层的敌人，在当前层补充，并给出楼层提示
+  function syncFloorEnemies() {
+    if (game.gameMode !== 'escape' || game.mode !== 'running') return;
+    const fi = playerFloorIndex();
+    if (fi === lastFloorIndex) return;
+    lastFloorIndex = fi;
+    for (let i = targets.length - 1; i >= 0; i--) {
+      if (Math.abs(targets[i].floorY - fi * ESCAPE.floorH) > 1) removeTarget(i);
+    }
+    const want = Math.min(ESCAPE.enemyCap, 2 + fi);
+    while (targets.length < want) spawnTarget();
+    toast(fi >= ESCAPE.floors ? '到达楼顶！寻找 EXIT 撤离' : '已上到 ' + (fi + 1) + 'F · 继续找 UP 楼梯');
   }
   // 水平碰撞：玩家身体 [footY, footY+playerH] 与墙体高度区间重叠时才阻挡
   function blockedAt(x, z, footY) {
@@ -1088,18 +1189,10 @@
         THREE.MathUtils.clamp(camera.position.z + Math.cos(angle) * dist, -88, 88)
       );
     } else if (escape) {
-      // 逃脱模式：从东 / 西 / 北三面围墙边缘刷新（北面避开撤离口正前方）
-      const L = ESCAPE.limit - 3;
-      const edge = Math.floor(Math.random() * 3);
-      if (edge === 0) {
-        let x = (Math.random() - .5) * L * 2;
-        if (Math.abs(x) < 7) x += x < 0 ? -8 : 8;
-        p = new THREE.Vector3(x, 0, -L);
-      } else if (edge === 1) {
-        p = new THREE.Vector3(-L, 0, (Math.random() - .5) * L * 2);
-      } else {
-        p = new THREE.Vector3(L, 0, (Math.random() - .5) * L * 2);
-      }
+      // 逃脱模式：在玩家当前楼层的走廊/房间内刷新，至少离玩家 10 米
+      const fi = playerFloorIndex();
+      const s = randomFloorSpot(fi, 10);
+      p = new THREE.Vector3(s.x, s.y, s.z);
     } else {
       const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       forward.applyAxisAngle(new THREE.Vector3(0,1,0), (Math.random() - .5) * .9);
@@ -1111,12 +1204,12 @@
     const cfg = SURVIVAL.difficulty[el.difficulty.value] || SURVIVAL.difficulty.normal;
     const g = makeTarget();
     g.position.copy(p);
-    g.lookAt(camera.position.x, 0, camera.position.z);
+    g.lookAt(camera.position.x, g.position.y, camera.position.z);
     scene.add(g);
     const t = {
-      group: g, born: game.elapsed,
+      group: g, born: game.elapsed, floorY: p.y,
       life: (survival || escape) ? 1e9 : game.lifetime, // 战斗模式敌人不会自己消失
-      speed: escape ? cfg.speed * 1.12 : cfg.speed,     // 逃脱模式地图更小，敌人略快
+      speed: escape ? cfg.speed * 1.12 : cfg.speed,     // 逃脱模式敌人略快
       attackInterval: cfg.attackInterval,
       attackCd: 2.0 + Math.random() * 1.0, walkPhase: Math.random() * 6.28
     };
@@ -1153,7 +1246,7 @@
   function dropMedkit(pos, baseY = 0) {
     if (medkits.length >= SURVIVAL.medkitCap) return;
     const g = makeMedkit();
-    const L = game.gameMode === 'escape' ? ESCAPE.limit - 2 : 86;
+    const L = game.gameMode === 'escape' ? ESCAPE.hw + 8 : 86;
     g.position.set(
       THREE.MathUtils.clamp(pos.x, -L, L), baseY + .02,
       THREE.MathUtils.clamp(pos.z, -L, L)
@@ -1221,12 +1314,9 @@
   }
   // 补给点：约一半刷在二楼室内，一半刷在地面广场
   function randomAmmoSpot() {
-    const buildings = [[-15, 10], [15, 10], [-15, -10], [15, -10]];
-    if (Math.random() < .5) {
-      const b = buildings[Math.floor(Math.random() * buildings.length)];
-      return { x: b[0] + (Math.random() - .5) * 8, y: ESCAPE.floorTop, z: b[1] + (Math.random() - .5) * 8 };
-    }
-    return { x: (Math.random() - .5) * 66, y: 0, z: (Math.random() - .5) * 66 };
+    const fi = Math.floor(Math.random() * (ESCAPE.floors + 1));
+    const s = randomFloorSpot(fi, 0);
+    return { x: s.x, y: s.y, z: s.z };
   }
   function updateAmmoBoxes(dt) {
     const w = weapon(), a = ammo();
@@ -1265,15 +1355,16 @@
     const rx =  Math.cos(yaw), rz = -Math.sin(yaw);
     const dx = (fx * f + rx * s) * step, dz = (fz * f + rz * s) * step;
     if (escape) {
-      // AABB 分轴滑动：撞墙时仍可沿墙滑行；脚底高度跟随台阶与二楼地板
+      // AABB 分轴滑动：撞墙时仍可沿墙滑行；脚底高度跟随楼梯与各层地板
       const footY = camera.position.y - ESCAPE.eye;
       let nx = camera.position.x, nz = camera.position.z;
       if (!blockedAt(nx + dx, nz, footY)) nx += dx;
       if (!blockedAt(nx, nz + dz, footY)) nz += dz;
-      const lim = ESCAPE.limit - 1;
+      const lim = ESCAPE.hw + 10; // 大楼外保留出生与转身空间
       camera.position.x = THREE.MathUtils.clamp(nx, -lim, lim);
       camera.position.z = THREE.MathUtils.clamp(nz, -lim, lim);
       camera.position.y = supportAt(camera.position.x, camera.position.z, footY) + ESCAPE.eye;
+      syncFloorEnemies(); // 跨层后敌人重新分布到当前层
     } else {
       const L = SURVIVAL.arenaLimit;
       camera.position.x = THREE.MathUtils.clamp(camera.position.x + dx, -L, L);
@@ -1291,24 +1382,33 @@
     if (game.hp <= 0) { game.died = true; endGame(); }
   }
   function updateEnemies(dt) {
+    const pFootY = camera.position.y - ESCAPE.eye;
     for (let i = targets.length - 1; i >= 0; i--) {
       const t = targets[i], g = t.group;
+      // 玩家换层后，旧层敌人重定位到当前层，保持压迫感
+      if (game.gameMode === 'escape' && Math.abs(pFootY - t.floorY) > 1.2) {
+        const fi = playerFloorIndex();
+        const s = randomFloorSpot(fi, 12);
+        t.floorY = s.y;
+        g.position.set(s.x, s.y, s.z);
+      }
       const dx = camera.position.x - g.position.x;
       const dz = camera.position.z - g.position.z;
       const dist = Math.hypot(dx, dz) || .001;
       t.attackCd -= dt;
       if (dist > SURVIVAL.attackRange) {
-        // 朝玩家行走，带轻微脚步起伏
+        // 朝玩家行走（同层 AABB 阻挡避免穿墙），带轻微脚步起伏
         const step = Math.min(t.speed * dt, dist - SURVIVAL.attackRange);
-        g.position.x += (dx / dist) * step;
-        g.position.z += (dz / dist) * step;
+        const nx = g.position.x + (dx / dist) * step;
+        const nz = g.position.z + (dz / dist) * step;
+        if (game.gameMode !== 'escape' || !blockedAt(nx, g.position.z, t.floorY)) g.position.x = nx;
+        if (game.gameMode !== 'escape' || !blockedAt(g.position.x, nz, t.floorY)) g.position.z = nz;
         t.walkPhase += dt * t.speed * 4;
-        g.position.y = Math.abs(Math.sin(t.walkPhase)) * .045;
+        g.position.y = t.floorY + Math.abs(Math.sin(t.walkPhase)) * .045;
       } else {
-        g.position.y *= .85;
-        // 高度判定：玩家上到二楼后地面敌人打不到，楼梯/二楼成为有效躲避点
-        const sameLevel = Math.abs((camera.position.y - ESCAPE.eye) - g.position.y) < 2.0;
-        if (sameLevel && t.attackCd <= 0) {
+        g.position.y = t.floorY;
+        // 只有同层敌人才攻击
+        if (Math.abs(pFootY - t.floorY) < 1.2 && t.attackCd <= 0) {
           t.attackCd = t.attackInterval;
           takeDamage(SURVIVAL.damagePerHit); // 每次攻击扣 5 血
         }
@@ -1371,7 +1471,7 @@
     game.kills++;
     // 生存 / 逃脱模式：击杀敌人有几率在原地掉落医疗包
     if ((game.gameMode === 'survival' || game.gameMode === 'escape') && Math.random() < SURVIVAL.medkitChance) {
-      dropMedkit(dropPos, dropPos.y > 1 ? ESCAPE.floorTop : 0);
+      dropMedkit(dropPos, t.floorY || 0);
     }
     if (isHead) { game.headshots++; game.score += 20; playHit('head'); showHit('爆头 +20', 'head'); }
     else { game.score += 10; playHit('kill'); showHit('+10', 'kill'); }
@@ -1470,8 +1570,15 @@
     el.healthPanel.style.display = combat ? 'block' : 'none';
     el.objective.classList.toggle('hidden', !escape);
     if (escape) {
+      const fi = playerFloorIndex();
       const dist = Math.hypot(camera.position.x - ESCAPE.exitX, camera.position.z - ESCAPE.exitZ);
-      el.exitDist.textContent = String(Math.round(dist));
+      if (fi >= ESCAPE.floors) {
+        el.objectiveText.textContent = '楼顶 · 冲向 EXIT 撤离 · 距离';
+        el.exitDist.textContent = Math.round(dist) + ' 米';
+      } else {
+        el.objectiveText.textContent = '当前 ' + (fi + 1) + 'F · 找 UP 楼梯上 ' + (fi + 2) + 'F';
+        el.exitDist.textContent = (fi + 1) + '/' + (ESCAPE.floors + 1) + ' 层';
+      }
     }
     if (combat) {
       el.healthText.textContent = Math.ceil(game.hp) + ' / ' + SURVIVAL.maxHp;
@@ -1537,12 +1644,12 @@
     document.body.classList.toggle('escape', escape);
     el.help.textContent = isTouch
       ? (escape
-          ? '左侧摇杆移动 · 右侧滑动转视角 · 上楼捡弹药 · 冲向绿色 EXIT 撤离'
+          ? '左侧摇杆移动 · 右侧滑动转视角 · 每层找 UP 楼梯上楼 · 到楼顶 EXIT 撤离'
           : survival
             ? '左侧摇杆移动 · 右侧滑动转视角 · 射击/开镜/换弹/切枪按钮 · 走近医疗包回血'
             : '右侧滑动转视角 · 射击/开镜/换弹/切枪按钮 · 打空自动换弹')
       : (escape
-          ? 'WASD 移动 · 鼠标转视角/射击 · 沿楼梯上楼捡弹药 · 冲向北侧绿色 EXIT 撤离'
+          ? 'WASD 移动 · 鼠标转视角/射击 · 每层找 UP 楼梯上楼 · 到楼顶 EXIT 撤离'
           : survival
             ? '移动鼠标转视角 · WASD 移动 · 左键射击 · 右键开镜 · 滚轮切枪 · 走近医疗包回血 · ESC 暂停'
             : '移动鼠标转视角 · 左键射击 · 右键开镜 · 滚轮切枪 · 打空自动换弹 · ESC 暂停');
@@ -1553,10 +1660,12 @@
     el.hud.style.display = 'block'; el.crosshair.style.display = 'block';
     // 逃脱模式：初始在四栋楼二楼与广场放好弹药箱
     if (escape) {
-      [[-15, 10], [15, 10], [-15, -10], [15, -10]].forEach(([bx, bz]) => {
-        dropAmmo(bx + (Math.random() - .5) * 6, ESCAPE.floorTop, bz + (Math.random() - .5) * 6);
-      });
-      dropAmmo(-4, 0, 12); dropAmmo(4, 0, -14);
+      // 弹药箱分布在各层房间，逐层搜刮
+      for (let i = 0; i < ESCAPE.ammoCap; i++) {
+        const fi = Math.floor(Math.random() * (ESCAPE.floors + 1));
+        const s = randomFloorSpot(fi, 0);
+        dropAmmo(s.x, s.y, s.z);
+      }
       game.nextAmmoDrop = game.elapsed + 12;
     }
     updateHUD(); spawnTarget();
@@ -1589,7 +1698,7 @@
     el.objective.classList.add('hidden');
     $('finalScore').textContent = String(game.score);
     if (game.gameMode === 'escape') {
-      $('endScreen').querySelector('.subtitle').textContent = game.escaped ? '成功撤离！' : '你被敌人击倒了';
+      $('endScreen').querySelector('.subtitle').textContent = game.escaped ? '成功登顶撤离！' : '你被敌人击倒了';
       $('finalStats').textContent =
         '用时 ' + fmtTime(game.elapsed) + '，击倒 ' + game.kills + '（爆头 ' + game.headshots + '）' +
         ' / 射击 ' + game.shots + '，命中率 ' + accuracy();
@@ -1906,21 +2015,28 @@
           }
           // 定时空投医疗包：避免完全刷不出补给
           if (game.elapsed >= game.nextMedkitDrop) {
-            const L = escape ? ESCAPE.limit - 6 : 17;
-            dropMedkit(new THREE.Vector3(
-              camera.position.x + (Math.random() - .5) * L * 2, 0,
-              camera.position.z + (Math.random() - .5) * L * 2
-            ));
+            if (escape) {
+              const fi = playerFloorIndex();
+              const s = randomFloorSpot(fi, 0);
+              dropMedkit(new THREE.Vector3(s.x, s.y, s.z), s.y);
+            } else {
+              dropMedkit(new THREE.Vector3(
+                camera.position.x + (Math.random() - .5) * 34, 0,
+                camera.position.z + (Math.random() - .5) * 34
+              ));
+            }
             game.nextMedkitDrop = game.elapsed + 14 + Math.random() * 6;
           }
         }
       }
 
-      // 逃脱模式：进入北侧绿色撤离光柱即获胜
+      // 逃脱模式：必须登上楼顶并进入 EXIT 光柱才算逃生成功
       if (game.mode === 'running' && game.gameMode === 'escape') {
+        const footY = camera.position.y - ESCAPE.eye;
         const edx = camera.position.x - ESCAPE.exitX;
         const edz = camera.position.z - ESCAPE.exitZ;
-        if (edx * edx + edz * edz < ESCAPE.exitRadius * ESCAPE.exitRadius) {
+        if (footY >= ESCAPE.roofY - .5 &&
+            edx * edx + edz * edz < ESCAPE.exitRadius * ESCAPE.exitRadius) {
           game.escaped = true; endGame();
         }
       }
