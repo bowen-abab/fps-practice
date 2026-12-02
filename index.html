@@ -741,9 +741,9 @@
         minZ: zc - depth / 2, maxZ: zc + depth / 2, top: stepTop
       });
     }
-    const sign = labelSprite('UP ↑', '#6ee7ff', 2.4, 1.2);
+    const sign = labelSprite('UP ↑', '#6ee7ff', 2.4, 1.2, false);
     sign.position.set(room.x, base + 2.4, zStart - .5);
-    stairSpots.push({ x: room.x, z: zStart, level });
+    stairSpots.push({ x: room.x, z: zStart, level, sign });
   }
   // 单层墙体：外墙（首层留南门）+ 中央走廊两侧隔墙（每间房留门洞）+ 房间隔断
   function buildFloorWalls(y0) {
@@ -751,7 +751,8 @@
     addWall(0, -hd, hw * 2, T, y0, H);
     addWall(-hw, 0, T, hd * 2, y0, H);
     addWall(hw, 0, T, hd * 2, y0, H);
-    if (y0 === 0) {
+    // 首层判断必须用 baseY：一楼架空后 y0 不再是 0，否则大门门洞会消失
+    if (Math.abs(y0 - ESCAPE.baseY) < 1e-6) {
       const seg = (hw * 2 - 3.2) / 2;
       addWall(-(3.2 + seg) / 2, hd, seg, T, y0, H);
       addWall((3.2 + seg) / 2, hd, seg, T, y0, H);
@@ -1571,6 +1572,8 @@
     el.objective.classList.toggle('hidden', !escape);
     if (escape) {
       const fi = playerFloorIndex();
+      // 只显示当前楼层的 UP 入口标识，避免其他层的标识穿透过来误导
+      for (const s of stairSpots) if (s.sign) s.sign.visible = s.level === fi;
       const dist = Math.hypot(camera.position.x - ESCAPE.exitX, camera.position.z - ESCAPE.exitZ);
       if (fi >= ESCAPE.floors) {
         el.objectiveText.textContent = '楼顶 · 冲向 EXIT 撤离 · 距离';
