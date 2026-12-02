@@ -649,7 +649,7 @@
     eye: 1.65, playerR: .38, playerH: 1.75, step: .5,
     moveSpeed: 5.4, spawnZ: 25,
     // 一栋大楼：半宽/半深 18，共 4 层地上楼层 + 楼顶
-    hw: 18, hd: 18, floors: 4, floorH: 3.6,
+    hw: 18, hd: 18, floors: 4, floorH: 3.6, baseY: .4, // 一楼架空 0.4m，避免与草地共面
     floorT: .2, wallT: .35, wallH: 3.35, doorW: 2.4,
     corridorHalf: 2.6, roomsPerSide: 3,
     // 楼梯：9 级 × 0.4m = 3.6m，正好一层
@@ -658,7 +658,7 @@
     exitX: 0, exitZ: 0, exitRadius: 4.0,
     enemyCap: 8, ammoCap: 8, ammoLife: 42, ammoGive: 60, ammoRange: 2.0
   };
-  ESCAPE.roofY = ESCAPE.floors * ESCAPE.floorH; // 14.4m 楼顶
+  ESCAPE.roofY = ESCAPE.baseY + ESCAPE.floors * ESCAPE.floorH; // 14.8m 楼顶
 
   const escapeGroup = new THREE.Group();
   escapeGroup.visible = false;
@@ -730,7 +730,7 @@
   function addStairs(level, room) {
     const zSpan = (ESCAPE.hd * 2) / ESCAPE.roomsPerSide;
     const zStart = room.z - zSpan / 2 + 1.2;
-    const base = level * ESCAPE.floorH; // 关键：楼梯绝对高度随楼层递增
+    const base = ESCAPE.baseY + level * ESCAPE.floorH; // 楼梯绝对高度随楼层递增
     for (let i = 0; i < ESCAPE.stairSteps; i++) {
       const stepTop = base + (i + 1) * ESCAPE.stairRise;
       const zc = zStart + i * ESCAPE.stairRun;
@@ -778,12 +778,12 @@
   function buildEscapeMap() {
     clearEscapeMap();
     const hw = ESCAPE.hw, hd = ESCAPE.hd, H = ESCAPE.floorH;
-    // 一层水泥地面（覆盖大楼范围，与室外草地略作区分）
-    addFloorSlab(0, 0, hw * 2, hd * 2, 0);
+    // 一层水泥地面架空 0.4m（低于 step 0.5，玩家进门可自然迈上）
+    addFloorSlab(0, 0, hw * 2, hd * 2, ESCAPE.baseY);
     // 逐层：隔墙 + 房间 + 楼梯（楼梯所在房间逐层不同，需要逐层寻找）
     const used = [];
     for (let level = 0; level < ESCAPE.floors; level++) {
-      const y0 = level * H;
+      const y0 = ESCAPE.baseY + level * H;
       buildFloorWalls(y0);
       if (level > 0) {
         const prev = stairSpots[level - 1]; // 本层地板为下层楼梯留出楼梯井
@@ -841,12 +841,12 @@
   // 玩家当前楼层：0 = 一层地面，floors = 楼顶（楼梯中途按最近层计）
   function playerFloorIndex() {
     if (game.gameMode !== 'escape') return 0;
-    const footY = camera.position.y - ESCAPE.eye;
+    const footY = camera.position.y - ESCAPE.eye - ESCAPE.baseY;
     return THREE.MathUtils.clamp(Math.floor((footY + .45) / ESCAPE.floorH), 0, ESCAPE.floors);
   }
   // 在指定楼层随机取点：走廊或某个房间内，可要求远离玩家
   function randomFloorSpot(fi, awayFromPlayer) {
-    const y = fi * ESCAPE.floorH;
+    const y = ESCAPE.baseY + fi * ESCAPE.floorH;
     let p, tries = 0;
     do {
       if (Math.random() < .55) {
@@ -870,7 +870,7 @@
     if (fi === lastFloorIndex) return;
     lastFloorIndex = fi;
     for (let i = targets.length - 1; i >= 0; i--) {
-      if (Math.abs(targets[i].floorY - fi * ESCAPE.floorH) > 1) removeTarget(i);
+      if (Math.abs(targets[i].floorY - (ESCAPE.baseY + fi * ESCAPE.floorH)) > 1) removeTarget(i);
     }
     const want = Math.min(ESCAPE.enemyCap, 2 + fi);
     while (targets.length < want) spawnTarget();
@@ -1633,8 +1633,6 @@
     resetAmmo(); clearTargets(); clearMedkits(); clearAmmo();
     // 逃脱模式切换地图显示并重建楼房；其它模式隐藏地图
     escapeGroup.visible = escape;
-    // 一层水泥地板顶面在 y=0，草地稍微下移避免共面深度冲突导致闪烁
-    ground.position.y = escape ? -.08 : 0;
     if (escape) buildEscapeMap();
     rigs.forEach((r, i) => { r.visible = i === 0; });
     el.scope.classList.add('hidden'); el.crosshair.classList.remove('ads');
@@ -1725,7 +1723,6 @@
     el.damageFlash.classList.remove('show');
     clearTargets(); clearMedkits(); clearAmmo();
     escapeGroup.visible = false;
-    ground.position.y = 0;
     el.objective.classList.add('hidden');
     document.body.classList.remove('survival', 'escape');
     if (document.pointerLockElement) document.exitPointerLock();
